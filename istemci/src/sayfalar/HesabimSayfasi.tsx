@@ -1,0 +1,199 @@
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { ApiHatasi } from '../api/istemci';
+import { benimOdunclerimGetir } from '../api/oduncler';
+import {
+  benimRezervasyonlarimGetir,
+  rezervasyonIptal,
+} from '../api/rezervasyonlar';
+import { useOturum } from '../context/OturumContext';
+import { useYukle } from '../hooks/useYukle';
+import type { Odunc } from '../tipler';
+
+function gecikmisMi(odunc: Odunc): boolean {
+  return (
+    odunc.durum === 'aktif' && new Date(odunc.sonIadeTarihi) < new Date()
+  );
+}
+
+function tarihBicimle(iso: string | null): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleDateString('tr-TR');
+}
+
+export function HesabimSayfasi() {
+  const { token, kullanici } = useOturum();
+  const [yenile, setYenile] = useState(0);
+  const [mesaj, setMesaj] = useState<string | null>(null);
+  const [hata, setHata] = useState<string | null>(null);
+
+  const odunclerDurumu = useYukle(
+    (signal) => benimOdunclerimGetir(token ?? '', signal),
+    [token, yenile],
+  );
+  const rezDurumu = useYukle(
+    (signal) => benimRezervasyonlarimGetir(token ?? '', signal),
+    [token, yenile],
+  );
+
+  async function iptalEt(rezId: number) {
+    if (!token) return;
+    setMesaj(null);
+    setHata(null);
+    try {
+      await rezervasyonIptal(rezId, token);
+      setMesaj('Rezervasyon iptal edildi.');
+      setYenile((y) => y + 1);
+    } catch (e) {
+      setHata(e instanceof ApiHatasi ? e.message : 'İptal işlemi başarısız.');
+    }
+  }
+
+  return (
+    <section>
+      <div className="sayfa-baslik">
+        <div>
+          <h1>Hesabım</h1>
+          <p className="soluk">
+            Hoş geldiniz, <strong>{kullanici?.kullaniciAdi}</strong> (Üye No: #
+            {kullanici?.id})
+          </p>
+        </div>
+      </div>
+
+      {mesaj && <p className="basari-kutusu">{mesaj}</p>}
+      {hata && <p className="hata-kutusu">{hata}</p>}
+
+      <div className="kart bolum-karti">
+        <h2>Ödünçlerim</h2>
+        {odunclerDurumu.asama === 'yukleniyor' && (
+          <p className="bilgi-kutusu">Ödünçler yükleniyor...</p>
+        )}
+        {odunclerDurumu.asama === 'hata' && (
+          <p className="hata-kutusu">{odunclerDurumu.mesaj}</p>
+        )}
+        {odunclerDurumu.asama === 'basarili' &&
+          (odunclerDurumu.veri.length === 0 ? (
+            <p className="bilgi-kutusu">Henüz ödünç kaydınız bulunmuyor.</p>
+          ) : (
+            <div className="tablo-kapsayici">
+              <table className="tablo">
+                <thead>
+                  <tr>
+                    <th>Kitap</th>
+                    <th>Barkod</th>
+                    <th>Alış Tarihi</th>
+                    <th>Son İade</th>
+                    <th>İade Tarihi</th>
+                    <th>Durum</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {odunclerDurumu.veri.map((odunc) => {
+                    const gecikti = gecikmisMi(odunc);
+                    return (
+                      <tr
+                        key={odunc.id}
+                        className={gecikti ? 'satir-gecikmis' : undefined}
+                      >
+                        <td>
+                          {odunc.kitapId ? (
+                            <Link to={`/kitaplar/${odunc.kitapId}`}>
+                              {odunc.kitapBaslik ?? `Kitap #${odunc.kitapId}`}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <code>{odunc.barkod ?? odunc.nushaId}</code>
+                        </td>
+                        <td>{tarihBicimle(odunc.alisTarihi)}</td>
+                        <td>{tarihBicimle(odunc.sonIadeTarihi)}</td>
+                        <td>{tarihBicimle(odunc.iadeTarihi)}</td>
+                        <td>
+                          {gecikti ? (
+                            <span className="rozet kirmizi">Gecikmiş</span>
+                          ) : odunc.durum === 'aktif' ? (
+                            <span className="rozet turuncu">Aktif</span>
+                          ) : (
+                            <span className="rozet yesil">İade edildi</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ))}
+      </div>
+
+      <div className="kart bolum-karti">
+        <h2>Rezervasyonlarım</h2>
+        {rezDurumu.asama === 'yukleniyor' && (
+          <p className="bilgi-kutusu">Rezervasyonlar yükleniyor...</p>
+        )}
+        {rezDurumu.asama === 'hata' && (
+          <p className="hata-kutusu">{rezDurumu.mesaj}</p>
+        )}
+        {rezDurumu.asama === 'basarili' &&
+          (rezDurumu.veri.length === 0 ? (
+            <p className="bilgi-kutusu">Henüz rezervasyonunuz bulunmuyor.</p>
+          ) : (
+            <div className="tablo-kapsayici">
+              <table className="tablo">
+                <thead>
+                  <tr>
+                    <th>Kitap</th>
+                    <th>Yazar</th>
+                    <th>Tarih</th>
+                    <th>Durum</th>
+                    <th>İşlem</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rezDurumu.veri.map((rez) => (
+                    <tr key={rez.id}>
+                      <td>
+                        <Link to={`/kitaplar/${rez.kitapId}`}>
+                          {rez.kitapBaslik ?? `Kitap #${rez.kitapId}`}
+                        </Link>
+                      </td>
+                      <td>{rez.kitapYazar ?? '—'}</td>
+                      <td>{tarihBicimle(rez.olusturmaZamani)}</td>
+                      <td>
+                        <span
+                          className={`rozet ${
+                            rez.durum === 'hazir'
+                              ? 'yesil'
+                              : rez.durum === 'bekliyor'
+                                ? 'turuncu'
+                                : 'gri'
+                          }`}
+                        >
+                          {rez.durum}
+                        </span>
+                      </td>
+                      <td>
+                        {(rez.durum === 'bekliyor' ||
+                          rez.durum === 'hazir') && (
+                          <button
+                            type="button"
+                            className="dugme ikincil kucuk"
+                            onClick={() => iptalEt(rez.id)}
+                          >
+                            İptal Et
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+      </div>
+    </section>
+  );
+}
