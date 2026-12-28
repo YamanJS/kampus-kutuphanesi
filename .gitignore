@@ -1,0 +1,27 @@
+# Ortam değişkenleri ve gizli bilgiler
+.env
+*.env.local
+
+# Veritabanı dosyaları
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+dist/
+*.log
+
+# İşletim sistemi / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
