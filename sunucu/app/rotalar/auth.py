@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session
 from app.bagimliliklar import mevcut_kullanici
 from app.gunluk import logger
 from app.guvenlik import sifre_dogrula, sifre_ozetle, token_uret
-from app.hiz_siniri import hiz_sinirlayici
+from app.hiz_siniri import (
+    hiz_siniri_basarili_giris_sifirla,
+    hiz_sinirlayici,
+)
 from app.modeller import KullaniciCikti, KullaniciKayit, Token
 from app.orm_modeller import KullaniciDB
 from app.veritabani import get_db
@@ -50,6 +53,7 @@ def auth_kayit(
     dependencies=[Depends(hiz_sinirlayici)],
 )
 def auth_token(
+    request: Request,
     form_verisi: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ) -> Token:
@@ -72,6 +76,7 @@ def auth_token(
         )
         raise kimlik_hatasi
 
+    hiz_siniri_basarili_giris_sifirla(request)
     return Token(access_token=token_uret(kullanici))
 
 

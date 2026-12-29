@@ -4,6 +4,7 @@ Tüm veritabanı sorguları SQLAlchemy 2 `select()` API'siyle yazılır.
 Çakışma ve bütünlük hataları `rollback()` + `HTTP 409` olarak çevrilir.
 """
 
+import re
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException, status
@@ -16,10 +17,12 @@ from app.modeller import (
     KitapDetayCikti,
     KitapGirdi,
     NushaCikti,
+    NushaGuncelle,
     NushaOlustur,
     OduncCikti,
     OduncGirdi,
     RezervasyonCikti,
+    UyeOzetCikti,
 )
 from app.orm_modeller import (
     KitapDB,
@@ -28,14 +31,35 @@ from app.orm_modeller import (
     OduncDB,
     RezervasyonDB,
 )
+from app.veritabani import tr_kucuk
 
 AKTIF_ODUNC_LIMITI = 3
 ODUNC_SURESI_GUN = 14
+AKTIF_REZ_DURUMLARI = ("bekliyor", "hazir")
+
+
+def _nusha_cikti(nusha: NushaDB, kitap_baslik: str | None = None) -> NushaCikti:
+    baslik = kitap_baslik
+    if baslik is None and "kitap" in nusha.__dict__ and nusha.kitap is not None:
+        baslik = nusha.kitap.baslik
+    return NushaCikti(
+        id=nusha.id,
+        kitap_id=nusha.kitap_id,
+        barkod=nusha.barkod,
+        durum=nusha.durum,  # type: ignore[arg-type]
+        kitap_baslik=baslik,
+    )
 
 
 def _kitap_cikti(kitap: KitapDB) -> KitapCikti:
     toplam = len(kitap.nushalar)
     rafta = sum(1 for n in kitap.nushalar if n.durum == "rafta")
+    rezervasyonlar = (
+        kitap.rezervasyonlar if "rezervasyonlar" in kitap.__dict__ else []
+    )
+    hazir_rez = sum(1 for r in rezervasyonlar if r.durum == "hazir")
+    aktif_rez = sum(1 for r in rezervasyonlar if r.durum in AKTIF_REZ_DURUMLARI)
+    serbest_rafta = max(0, rafta - hazir_rez)
     return KitapCikti(
         id=kitap.id,
         baslik=kitap.baslik,
@@ -45,13 +69,15 @@ def _kitap_cikti(kitap: KitapDB) -> KitapCikti:
         kategori=kitap.kategori,
         toplam_nusha=toplam,
         rafta_sayisi=rafta,
+        serbest_rafta_sayisi=serbest_rafta,
+        aktif_rezervasyon_sayisi=aktif_rez,
     )
 
 
 def _kitap_detay_cikti(kitap: KitapDB) -> KitapDetayCikti:
     temel = _kitap_cikti(kitap)
     nushalar = [
-        NushaCikti.model_validate(n, from_attributes=True)
+        _nusha_cikti(n, kitap_baslik=kitap.baslik)
         for n in sorted(kitap.nushalar, key=lambda x: x.id)
     ]
     return KitapDetayCikti(**temel.model_dump(), nushalar=nushalar)
@@ -73,26 +99,149 @@ def _odunc_cikti(odunc: OduncDB) -> OduncCikti:
             if odunc.nusha and odunc.nusha.kitap
             else None
         ),
-        kullanici_adi=odunc.kullanici.kullanici_adi if odunc.kullanici else None,
-    )
-
-
-def _rezervasyon_cikti(rez: RezervasyonDB) -> RezervasyonCikti:
-    return RezervasyonCikti(
-        id=rez.id,
-        kitap_id=rez.kitap_id,
-        kullanici_id=rez.kullanici_id,
-        olusturma_zamani=rez.olusturma_zamani,
-        durum=rez.durum,  # type: ignore[arg-type]
-        kitap_baslik=rez.kitap.baslik if rez.kitap else None,
-        kitap_yazar=rez.kitap.yazar if rez.kitap else None,
-        kullanici_adi=rez.kullanici.kullanici_adi if rez.kullanici else None,
+        kullanici_adi=(
+            odunc.kullanici.kullanici_adi if odunc.kullanici else None
+        ),
     )
 
 
 class KutuphaneServisi:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    # --- Rezervasyon kuyruğu senkronizasyonu ---
+
+    def _rezervasyon_sirasini_guncelle(self, kitap_id: int) -> None:
+        """Kitabın `rafta` nüsha sayısıyla `hazir` rezervasyon sayısını dengeler.
+
+        Değişmez kural:
+          hazir_sayisi == min(rafta_sayisi, aktif_rezervasyon_sayisi)
+        """
+        rafta_stmt = (
+            select(func.count())
+            .select_from(NushaDB)
+            .where(NushaDB.kitap_id == kitap_id, NushaDB.durum == "rafta")
+        )
+        rafta_sayisi = int(self.db.scalar(rafta_stmt) or 0)
+
+        aktif_stmt = (
+            select(RezervasyonDB)
+            .where(
+                RezervasyonDB.kitap_id == kitap_id,
+                RezervasyonDB.durum.in_(AKTIF_REZ_DURUMLARI),
+            )
+            .order_by(RezervasyonDB.olusturma_zamani, RezervasyonDB.id)
+        )
+        aktif_rezervasyonlar = list(self.db.execute(aktif_stmt).scalars().all())
+
+        for indeks, rez in enumerate(aktif_rezervasyonlar):
+            hedef_durum = "hazir" if indeks < rafta_sayisi else "bekliyor"
+            if rez.durum != hedef_durum:
+                rez.durum = hedef_durum
+
+    def _rezervasyon_cikti_olustur(
+        self, rez: RezervasyonDB
+    ) -> RezervasyonCikti:
+        sira: int | None = None
+        uygun_nusha_id: int | None = None
+        uygun_nusha_barkod: str | None = None
+
+        if rez.durum in AKTIF_REZ_DURUMLARI:
+            kuyruk_stmt = (
+                select(RezervasyonDB.id)
+                .where(
+                    RezervasyonDB.kitap_id == rez.kitap_id,
+                    RezervasyonDB.durum.in_(AKTIF_REZ_DURUMLARI),
+                )
+                .order_by(RezervasyonDB.olusturma_zamani, RezervasyonDB.id)
+            )
+            kuyruk_idler = list(self.db.execute(kuyruk_stmt).scalars().all())
+            if rez.id in kuyruk_idler:
+                sira = kuyruk_idler.index(rez.id) + 1
+
+        if rez.durum == "hazir":
+            nusha_stmt = (
+                select(NushaDB)
+                .where(
+                    NushaDB.kitap_id == rez.kitap_id,
+                    NushaDB.durum == "rafta",
+                )
+                .order_by(NushaDB.id)
+            )
+            uygun_nusha = self.db.execute(nusha_stmt).scalars().first()
+            if uygun_nusha is not None:
+                uygun_nusha_id = uygun_nusha.id
+                uygun_nusha_barkod = uygun_nusha.barkod
+
+        return RezervasyonCikti(
+            id=rez.id,
+            kitap_id=rez.kitap_id,
+            kullanici_id=rez.kullanici_id,
+            olusturma_zamani=rez.olusturma_zamani,
+            durum=rez.durum,  # type: ignore[arg-type]
+            sira=sira,
+            uygun_nusha_id=uygun_nusha_id,
+            uygun_nusha_barkod=uygun_nusha_barkod,
+            kitap_baslik=rez.kitap.baslik if rez.kitap else None,
+            kitap_yazar=rez.kitap.yazar if rez.kitap else None,
+            kullanici_adi=(
+                rez.kullanici.kullanici_adi if rez.kullanici else None
+            ),
+        )
+
+    # --- Kullanıcı / Üye listesi (Kütüphaneci için) ---
+
+    def kullanicilari_listele(
+        self,
+        rol: str | None = None,
+        q: str | None = None,
+    ) -> list[UyeOzetCikti]:
+        stmt = (
+            select(KullaniciDB)
+            .options(
+                selectinload(KullaniciDB.oduncler),
+                selectinload(KullaniciDB.rezervasyonlar),
+            )
+            .order_by(KullaniciDB.id)
+        )
+        if rol and rol.strip():
+            stmt = stmt.where(KullaniciDB.rol == rol.strip())
+        if q and q.strip():
+            terim = tr_kucuk(q.strip())
+            stmt = stmt.where(
+                or_(
+                    func.tr_kucuk(KullaniciDB.kullanici_adi).contains(
+                        terim, autoescape=True
+                    ),
+                    func.tr_kucuk(KullaniciDB.eposta).contains(
+                        terim, autoescape=True
+                    ),
+                )
+            )
+
+        simdi = datetime.now().isoformat()
+        sonuc: list[UyeOzetCikti] = []
+        for k in self.db.execute(stmt).scalars().all():
+            aktif_oduncler = [o for o in k.oduncler if o.durum == "aktif"]
+            gecikmis = sum(
+                1 for o in aktif_oduncler if o.son_iade_tarihi < simdi
+            )
+            aktif_rez = sum(
+                1 for r in k.rezervasyonlar if r.durum in AKTIF_REZ_DURUMLARI
+            )
+            sonuc.append(
+                UyeOzetCikti(
+                    id=k.id,
+                    kullanici_adi=k.kullanici_adi,
+                    eposta=k.eposta,
+                    rol=k.rol,  # type: ignore[arg-type]
+                    olusturma_zamani=k.olusturma_zamani,
+                    aktif_odunc_sayisi=len(aktif_oduncler),
+                    gecikmis_odunc_sayisi=gecikmis,
+                    aktif_rezervasyon_sayisi=aktif_rez,
+                )
+            )
+        return sonuc
 
     # --- Kitap ve kategori ---
 
@@ -111,16 +260,23 @@ class KutuphaneServisi:
         if kategori and kategori.strip():
             kosullar.append(KitapDB.kategori == kategori.strip())
         if q and q.strip():
-            terim = q.strip()
+            terim = tr_kucuk(q.strip())
             kosullar.append(
                 or_(
-                    KitapDB.baslik.contains(terim, autoescape=True),
-                    KitapDB.yazar.contains(terim, autoescape=True),
+                    func.tr_kucuk(KitapDB.baslik).contains(
+                        terim, autoescape=True
+                    ),
+                    func.tr_kucuk(KitapDB.yazar).contains(
+                        terim, autoescape=True
+                    ),
                 )
             )
 
         sayim_stmt = select(func.count()).select_from(KitapDB)
-        liste_stmt = select(KitapDB).options(selectinload(KitapDB.nushalar))
+        liste_stmt = select(KitapDB).options(
+            selectinload(KitapDB.nushalar),
+            selectinload(KitapDB.rezervasyonlar),
+        )
         for kosul in kosullar:
             sayim_stmt = sayim_stmt.where(kosul)
             liste_stmt = liste_stmt.where(kosul)
@@ -138,7 +294,10 @@ class KutuphaneServisi:
         stmt = (
             select(KitapDB)
             .where(KitapDB.id == kitap_id)
-            .options(selectinload(KitapDB.nushalar))
+            .options(
+                selectinload(KitapDB.nushalar),
+                selectinload(KitapDB.rezervasyonlar),
+            )
         )
         kitap = self.db.execute(stmt).scalar_one_or_none()
         if kitap is None:
@@ -158,7 +317,9 @@ class KutuphaneServisi:
             ) from None
         return self.kitap_getir(kitap.id)
 
-    def kitap_guncelle(self, kitap_id: int, veri: KitapGirdi) -> KitapDetayCikti:
+    def kitap_guncelle(
+        self, kitap_id: int, veri: KitapGirdi
+    ) -> KitapDetayCikti:
         kitap = self.db.get(KitapDB, kitap_id)
         if kitap is None:
             raise HTTPException(status_code=404, detail="Kitap bulunamadı")
@@ -191,6 +352,18 @@ class KutuphaneServisi:
                 detail="Aktif ödüncü olan kitap silinemez",
             )
 
+        gecmis_odunc_stmt = (
+            select(func.count())
+            .select_from(OduncDB)
+            .join(NushaDB, OduncDB.nusha_id == NushaDB.id)
+            .where(NushaDB.kitap_id == kitap_id)
+        )
+        if (self.db.scalar(gecmis_odunc_stmt) or 0) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ödünç geçmişi bulunan kitap silinemez",
+            )
+
         self.db.delete(kitap)
         try:
             self.db.commit()
@@ -198,18 +371,52 @@ class KutuphaneServisi:
             self.db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="İlişkili ödünç kayıtları bulunduğu için kitap silinemez",
+                detail="İlişkili kayıtlar bulunduğu için kitap silinemez",
             ) from None
 
     # --- Nüsha ---
+
+    def nushalari_listele(
+        self,
+        kitap_id: int | None = None,
+        durum: str | None = None,
+    ) -> list[NushaCikti]:
+        stmt = (
+            select(NushaDB)
+            .options(selectinload(NushaDB.kitap))
+            .order_by(NushaDB.kitap_id, NushaDB.id)
+        )
+        if kitap_id is not None:
+            stmt = stmt.where(NushaDB.kitap_id == kitap_id)
+        if durum and durum.strip():
+            stmt = stmt.where(NushaDB.durum == durum.strip())
+        return [_nusha_cikti(n) for n in self.db.execute(stmt).scalars().all()]
+
+    def sonraki_barkod_oner(self) -> str:
+        barkodlar = self.db.execute(select(NushaDB.barkod)).scalars().all()
+        en_buyuk = 0
+        desen = re.compile(r"^KTU-(\d+)$", re.IGNORECASE)
+        mevcut_kume = {b.upper() for b in barkodlar}
+        for b in barkodlar:
+            eslesme = desen.match(b.strip())
+            if eslesme:
+                en_buyuk = max(en_buyuk, int(eslesme.group(1)))
+        aday_no = en_buyuk + 1
+        while f"KTU-{aday_no:04d}" in mevcut_kume:
+            aday_no += 1
+        return f"KTU-{aday_no:04d}"
 
     def nusha_ekle(self, kitap_id: int, veri: NushaOlustur) -> NushaCikti:
         kitap = self.db.get(KitapDB, kitap_id)
         if kitap is None:
             raise HTTPException(status_code=404, detail="Kitap bulunamadı")
-        nusha = NushaDB(kitap_id=kitap_id, barkod=veri.barkod, durum=veri.durum)
+        nusha = NushaDB(
+            kitap_id=kitap_id, barkod=veri.barkod, durum=veri.durum
+        )
         self.db.add(nusha)
         try:
+            self.db.flush()
+            self._rezervasyon_sirasini_guncelle(kitap_id)
             self.db.commit()
         except IntegrityError:
             self.db.rollback()
@@ -218,7 +425,75 @@ class KutuphaneServisi:
                 detail="Bu barkod zaten kayıtlı",
             ) from None
         self.db.refresh(nusha)
-        return NushaCikti.model_validate(nusha, from_attributes=True)
+        return _nusha_cikti(nusha, kitap_baslik=kitap.baslik)
+
+    def nusha_guncelle(
+        self, nusha_id: int, veri: NushaGuncelle
+    ) -> NushaCikti:
+        stmt = (
+            select(NushaDB)
+            .where(NushaDB.id == nusha_id)
+            .options(selectinload(NushaDB.kitap))
+        )
+        nusha = self.db.execute(stmt).scalar_one_or_none()
+        if nusha is None:
+            raise HTTPException(status_code=404, detail="Nüsha bulunamadı")
+
+        if veri.durum is not None and veri.durum != nusha.durum:
+            if nusha.durum == "oduncte":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Ödünçteki nüshanın durumu doğrudan değiştirilemez; önce iade alın",
+                )
+            nusha.durum = veri.durum
+
+        if veri.barkod is not None:
+            nusha.barkod = veri.barkod
+
+        try:
+            self.db.flush()
+            self._rezervasyon_sirasini_guncelle(nusha.kitap_id)
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Bu barkod zaten kayıtlı",
+            ) from None
+        self.db.refresh(nusha)
+        return _nusha_cikti(
+            nusha,
+            kitap_baslik=nusha.kitap.baslik if nusha.kitap else None,
+        )
+
+    def nusha_sil(self, nusha_id: int) -> None:
+        nusha = self.db.get(NushaDB, nusha_id)
+        if nusha is None:
+            raise HTTPException(status_code=404, detail="Nüsha bulunamadı")
+        if nusha.durum == "oduncte":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Aktif ödüncü olan nüsha silinemez",
+            )
+        odunc_sayisi = int(
+            self.db.scalar(
+                select(func.count())
+                .select_from(OduncDB)
+                .where(OduncDB.nusha_id == nusha_id)
+            )
+            or 0
+        )
+        if odunc_sayisi > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ödünç geçmişi bulunan nüsha silinemez; durumunu 'kayip' yapabilirsiniz",
+            )
+
+        kitap_id = nusha.kitap_id
+        self.db.delete(nusha)
+        self.db.flush()
+        self._rezervasyon_sirasini_guncelle(kitap_id)
+        self.db.commit()
 
     # --- Ödünç ---
 
@@ -244,7 +519,9 @@ class KutuphaneServisi:
         )
         odunc = self.db.execute(stmt).scalar_one_or_none()
         if odunc is None:
-            raise HTTPException(status_code=404, detail="Ödünç kaydı bulunamadı")
+            raise HTTPException(
+                status_code=404, detail="Ödünç kaydı bulunamadı"
+            )
         return odunc
 
     def odunc_ver(self, veri: OduncGirdi) -> OduncCikti:
@@ -254,6 +531,11 @@ class KutuphaneServisi:
         kullanici = self.db.get(KullaniciDB, veri.kullanici_id)
         if kullanici is None:
             raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+        if kullanici.rol != "uye":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Yalnızca üye hesaplarına ödünç verilebilir",
+            )
         if nusha.durum != "rafta":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -265,17 +547,71 @@ class KutuphaneServisi:
                 detail="Ödünç limiti dolu (en fazla 3 aktif ödünç)",
             )
 
+        # Rezervasyon önceliğini denetle ve üyenin rezervasyonu varsa tamamla
+        self._rezervasyon_sirasini_guncelle(nusha.kitap_id)
+        rafta_sayisi = int(
+            self.db.scalar(
+                select(func.count())
+                .select_from(NushaDB)
+                .where(
+                    NushaDB.kitap_id == nusha.kitap_id,
+                    NushaDB.durum == "rafta",
+                )
+            )
+            or 0
+        )
+        hazir_sayisi = int(
+            self.db.scalar(
+                select(func.count())
+                .select_from(RezervasyonDB)
+                .where(
+                    RezervasyonDB.kitap_id == nusha.kitap_id,
+                    RezervasyonDB.durum == "hazir",
+                )
+            )
+            or 0
+        )
+        kullanici_rez = (
+            self.db.execute(
+                select(RezervasyonDB)
+                .where(
+                    RezervasyonDB.kitap_id == nusha.kitap_id,
+                    RezervasyonDB.kullanici_id == veri.kullanici_id,
+                    RezervasyonDB.durum.in_(AKTIF_REZ_DURUMLARI),
+                )
+                .order_by(RezervasyonDB.olusturma_zamani, RezervasyonDB.id)
+            )
+            .scalars()
+            .first()
+        )
+
+        if (
+            rafta_sayisi <= hazir_sayisi
+            and (kullanici_rez is None or kullanici_rez.durum != "hazir")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Bu kitabın raftaki nüshası rezervasyon sırasındaki üye için ayrılmıştır",
+            )
+
+        if kullanici_rez is not None:
+            kullanici_rez.durum = "tamamlandi"
+
         simdi = datetime.now()
         nusha.durum = "oduncte"
         odunc = OduncDB(
             nusha_id=veri.nusha_id,
             kullanici_id=veri.kullanici_id,
             alis_tarihi=simdi.isoformat(),
-            son_iade_tarihi=(simdi + timedelta(days=ODUNC_SURESI_GUN)).isoformat(),
+            son_iade_tarihi=(
+                simdi + timedelta(days=ODUNC_SURESI_GUN)
+            ).isoformat(),
             durum="aktif",
         )
         self.db.add(odunc)
         try:
+            self.db.flush()
+            self._rezervasyon_sirasini_guncelle(nusha.kitap_id)
             self.db.commit()
         except IntegrityError:
             self.db.rollback()
@@ -298,18 +634,8 @@ class KutuphaneServisi:
         odunc.iade_tarihi = simdi
         if odunc.nusha is not None:
             odunc.nusha.durum = "rafta"
-            # Sırada bekleyen ilk rezervasyon varsa hazır olarak işaretle
-            rez_stmt = (
-                select(RezervasyonDB)
-                .where(
-                    RezervasyonDB.kitap_id == odunc.nusha.kitap_id,
-                    RezervasyonDB.durum == "bekliyor",
-                )
-                .order_by(RezervasyonDB.olusturma_zamani, RezervasyonDB.id)
-            )
-            siradaki = self.db.execute(rez_stmt).scalars().first()
-            if siradaki is not None:
-                siradaki.durum = "hazir"
+            self.db.flush()
+            self._rezervasyon_sirasini_guncelle(odunc.nusha.kitap_id)
 
         self.db.commit()
         return _odunc_cikti(self._odunc_yukle(odunc.id))
@@ -325,7 +651,7 @@ class KutuphaneServisi:
                 OduncDB.durum == "aktif",
                 OduncDB.son_iade_tarihi < simdi,
             )
-        stmt = stmt.order_by(OduncDB.son_iade_tarihi, OduncDB.id)
+        stmt = stmt.order_by(OduncDB.durum, OduncDB.son_iade_tarihi, OduncDB.id)
         return [_odunc_cikti(o) for o in self.db.execute(stmt).scalars().all()]
 
     def kullanici_oduncleri(self, kullanici_id: int) -> list[OduncCikti]:
@@ -353,7 +679,9 @@ class KutuphaneServisi:
         )
         rez = self.db.execute(stmt).scalar_one_or_none()
         if rez is None:
-            raise HTTPException(status_code=404, detail="Rezervasyon bulunamadı")
+            raise HTTPException(
+                status_code=404, detail="Rezervasyon bulunamadı"
+            )
         return rez
 
     def rezervasyon_ekle(
@@ -363,26 +691,81 @@ class KutuphaneServisi:
         if kitap is None:
             raise HTTPException(status_code=404, detail="Kitap bulunamadı")
 
-        rafta_stmt = (
-            select(func.count())
-            .select_from(NushaDB)
-            .where(NushaDB.kitap_id == kitap_id, NushaDB.durum == "rafta")
+        kullanici = self.db.get(KullaniciDB, kullanici_id)
+        if kullanici is None:
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+
+        # Kayıtlı (kayıp olmayan) hiç nüsha yoksa rezervasyon açılamaz
+        gecerli_nusha_sayisi = int(
+            self.db.scalar(
+                select(func.count())
+                .select_from(NushaDB)
+                .where(
+                    NushaDB.kitap_id == kitap_id,
+                    NushaDB.durum.in_(("rafta", "oduncte")),
+                )
+            )
+            or 0
         )
-        if (self.db.scalar(rafta_stmt) or 0) > 0:
+        if gecerli_nusha_sayisi == 0:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Rafta müsait nüsha varken rezervasyon yapılamaz",
+                detail="Bu kitabın ödünç verilebilir nüshası bulunmadığından rezervasyon yapılamaz",
             )
 
+        # Üyenin bu kitapta zaten aktif bir rezervasyonu varsa 409
         mevcut_stmt = select(RezervasyonDB).where(
             RezervasyonDB.kitap_id == kitap_id,
             RezervasyonDB.kullanici_id == kullanici_id,
-            RezervasyonDB.durum.in_(["bekliyor", "hazir"]),
+            RezervasyonDB.durum.in_(AKTIF_REZ_DURUMLARI),
         )
         if self.db.execute(mevcut_stmt).scalars().first() is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Bu kitap için zaten aktif bir rezervasyonunuz var",
+            )
+
+        # Üye bu kitabın bir nüshasını zaten ödünçte tutuyorsa 409
+        eldeki_odunc_stmt = (
+            select(func.count())
+            .select_from(OduncDB)
+            .join(NushaDB, OduncDB.nusha_id == NushaDB.id)
+            .where(
+                NushaDB.kitap_id == kitap_id,
+                OduncDB.kullanici_id == kullanici_id,
+                OduncDB.durum == "aktif",
+            )
+        )
+        if (self.db.scalar(eldeki_odunc_stmt) or 0) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Bu kitabın bir nüshası zaten aktif ödüncünüzde",
+            )
+
+        self._rezervasyon_sirasini_guncelle(kitap_id)
+        rafta_sayisi = int(
+            self.db.scalar(
+                select(func.count())
+                .select_from(NushaDB)
+                .where(NushaDB.kitap_id == kitap_id, NushaDB.durum == "rafta")
+            )
+            or 0
+        )
+        hazir_sayisi = int(
+            self.db.scalar(
+                select(func.count())
+                .select_from(RezervasyonDB)
+                .where(
+                    RezervasyonDB.kitap_id == kitap_id,
+                    RezervasyonDB.durum == "hazir",
+                )
+            )
+            or 0
+        )
+        if rafta_sayisi - hazir_sayisi > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Rafta müsait nüsha varken rezervasyon yapılamaz",
             )
 
         rez = RezervasyonDB(
@@ -392,24 +775,33 @@ class KutuphaneServisi:
             durum="bekliyor",
         )
         self.db.add(rez)
+        self.db.flush()
+        self._rezervasyon_sirasini_guncelle(kitap_id)
         self.db.commit()
-        return _rezervasyon_cikti(self._rezervasyon_yukle(rez.id))
+        return self._rezervasyon_cikti_olustur(
+            self._rezervasyon_yukle(rez.id)
+        )
 
     def rezervasyon_iptal(self, rez_id: int, kullanici_id: int) -> None:
         rez = self.db.get(RezervasyonDB, rez_id)
         if rez is None:
-            raise HTTPException(status_code=404, detail="Rezervasyon bulunamadı")
+            raise HTTPException(
+                status_code=404, detail="Rezervasyon bulunamadı"
+            )
         if rez.kullanici_id != kullanici_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Yalnızca kendi rezervasyonunuzu iptal edebilirsiniz",
             )
-        if rez.durum not in ("bekliyor", "hazir"):
+        if rez.durum not in AKTIF_REZ_DURUMLARI:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Bu rezervasyon artık iptal edilemez",
             )
+        kitap_id = rez.kitap_id
         rez.durum = "iptal"
+        self.db.flush()
+        self._rezervasyon_sirasini_guncelle(kitap_id)
         self.db.commit()
 
     def kullanici_rezervasyonlari(
@@ -422,8 +814,29 @@ class KutuphaneServisi:
                 selectinload(RezervasyonDB.kitap),
                 selectinload(RezervasyonDB.kullanici),
             )
-            .order_by(RezervasyonDB.olusturma_zamani.desc(), RezervasyonDB.id.desc())
+            .order_by(
+                RezervasyonDB.olusturma_zamani.desc(),
+                RezervasyonDB.id.desc(),
+            )
         )
         return [
-            _rezervasyon_cikti(r) for r in self.db.execute(stmt).scalars().all()
+            self._rezervasyon_cikti_olustur(r)
+            for r in self.db.execute(stmt).scalars().all()
+        ]
+
+    def rezervasyonlari_listele(
+        self, yalniz_aktif: bool = False
+    ) -> list[RezervasyonCikti]:
+        stmt = select(RezervasyonDB).options(
+            selectinload(RezervasyonDB.kitap),
+            selectinload(RezervasyonDB.kullanici),
+        )
+        if yalniz_aktif:
+            stmt = stmt.where(RezervasyonDB.durum.in_(AKTIF_REZ_DURUMLARI))
+        stmt = stmt.order_by(
+            RezervasyonDB.olusturma_zamani, RezervasyonDB.id
+        )
+        return [
+            self._rezervasyon_cikti_olustur(r)
+            for r in self.db.execute(stmt).scalars().all()
         ]

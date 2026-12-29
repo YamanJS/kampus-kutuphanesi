@@ -7,6 +7,7 @@ from pydantic.alias_generators import to_camel
 
 RolTipi = Literal["uye", "kutuphaneci"]
 NushaDurumu = Literal["rafta", "oduncte", "kayip"]
+NushaDuzenleDurumu = Literal["rafta", "kayip"]
 OduncDurumu = Literal["aktif", "iade_edildi"]
 RezervasyonDurumu = Literal["bekliyor", "hazir", "iptal", "tamamlandi"]
 
@@ -14,7 +15,11 @@ RezervasyonDurumu = Literal["bekliyor", "hazir", "iptal", "tamamlandi"]
 class KamelModel(BaseModel):
     """snake_case Python alanlarını camelCase JSON'a bağlayan taban sınıf."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        str_strip_whitespace=True,
+    )
 
 
 # --- Kimlik doğrulama ve kullanıcı ---
@@ -34,6 +39,14 @@ class KullaniciCikti(KamelModel):
     olusturma_zamani: str
 
 
+class UyeOzetCikti(KullaniciCikti):
+    """Kütüphaneci panelinde üyeleri ödünç/rezervasyon özetleriyle listeler."""
+
+    aktif_odunc_sayisi: int = 0
+    gecikmis_odunc_sayisi: int = 0
+    aktif_rezervasyon_sayisi: int = 0
+
+
 class Token(BaseModel):
     """OAuth2 / RFC 6749 standardı gereği snake_case döner."""
 
@@ -46,11 +59,12 @@ class Token(BaseModel):
 
 class NushaOlustur(KamelModel):
     barkod: str = Field(min_length=3, max_length=50)
-    durum: NushaDurumu = "rafta"
+    durum: NushaDuzenleDurumu = "rafta"
 
 
 class NushaGuncelle(KamelModel):
-    durum: NushaDurumu
+    barkod: str | None = Field(default=None, min_length=3, max_length=50)
+    durum: NushaDuzenleDurumu | None = None
 
 
 class NushaCikti(KamelModel):
@@ -58,6 +72,7 @@ class NushaCikti(KamelModel):
     kitap_id: int
     barkod: str
     durum: NushaDurumu
+    kitap_baslik: str | None = None
 
 
 class KitapGirdi(KamelModel):
@@ -72,6 +87,8 @@ class KitapCikti(KitapGirdi):
     id: int
     toplam_nusha: int = 0
     rafta_sayisi: int = 0
+    serbest_rafta_sayisi: int = 0
+    aktif_rezervasyon_sayisi: int = 0
 
 
 class KitapDetayCikti(KitapCikti):
@@ -114,6 +131,9 @@ class RezervasyonCikti(KamelModel):
     kullanici_id: int
     olusturma_zamani: str
     durum: RezervasyonDurumu
+    sira: int | None = None
+    uygun_nusha_id: int | None = None
+    uygun_nusha_barkod: str | None = None
     kitap_baslik: str | None = None
     kitap_yazar: str | None = None
     kullanici_adi: str | None = None

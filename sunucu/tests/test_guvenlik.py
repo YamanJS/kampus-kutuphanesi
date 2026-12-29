@@ -29,6 +29,30 @@ def test_giris_hiz_siniri_429(client, kullanicilar):
     assert "Retry-After" in sinir.headers
 
 
+def test_basarili_giris_hiz_sinirini_sifirlar(client, kullanicilar):
+    # 4 hatalı girişten sonra 1 doğru giriş sayacı sıfırlar
+    for _ in range(4):
+        assert (
+            client.post(
+                "/auth/token",
+                data={"username": "uye1", "password": "yanlis"},
+            ).status_code
+            == 401
+        )
+    dogru = client.post(
+        "/auth/token",
+        data={"username": "uye1", "password": "uye12345"},
+    )
+    assert dogru.status_code == 200
+
+    # Ardından tekrar giriş yapılabilir (429 kilitlenmesi olmaz)
+    tekrar = client.post(
+        "/auth/token",
+        data={"username": "kutuphaneci", "password": "kutuphane123"},
+    )
+    assert tekrar.status_code == 200
+
+
 def test_arama_uzunluk_siniri_422(client):
     cevap = client.get("/kitaplar", params={"q": "a" * 101})
     assert cevap.status_code == 422

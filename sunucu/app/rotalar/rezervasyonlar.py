@@ -1,8 +1,8 @@
 """Rezervasyon oluşturma, listeleme ve iptal rotaları."""
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
-from app.bagimliliklar import get_servis, mevcut_kullanici
+from app.bagimliliklar import get_servis, kutuphaneci_gerekli, mevcut_kullanici
 from app.depo import KutuphaneServisi
 from app.modeller import RezervasyonCikti, RezervasyonGirdi
 from app.orm_modeller import KullaniciDB
@@ -17,6 +17,16 @@ def benim_rezervasyonlarim(
     servis: KutuphaneServisi = Depends(get_servis),
 ) -> list[RezervasyonCikti]:
     return servis.kullanici_rezervasyonlari(kullanici.id)
+
+
+@router.get("", response_model=list[RezervasyonCikti])
+def rezervasyonlari_listele(
+    aktif: bool = Query(default=False),
+    _kutuphaneci: KullaniciDB = Depends(kutuphaneci_gerekli),
+    servis: KutuphaneServisi = Depends(get_servis),
+) -> list[RezervasyonCikti]:
+    """Kütüphaneci için tüm veya yalnızca aktif rezervasyon kuyruğunu listeler."""
+    return servis.rezervasyonlari_listele(yalniz_aktif=aktif)
 
 
 @router.post("", response_model=RezervasyonCikti, status_code=201)

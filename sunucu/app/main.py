@@ -9,7 +9,14 @@ from app.govde_siniri import GovdeSiniriMiddleware
 from app.gunluk import IstekGunlukMiddleware
 from app.guvenlik_basliklari import GuvenlikBasliklariMiddleware
 from app.hata_isleyici import genel_500_isleyici
-from app.rotalar import auth, kitaplar, oduncler, rezervasyonlar
+from app.rotalar import (
+    auth,
+    kitaplar,
+    kullanicilar,
+    nushalar,
+    oduncler,
+    rezervasyonlar,
+)
 from app.veritabani import Base, engine
 
 app = FastAPI(
@@ -46,5 +53,7 @@ def kok_rota() -> dict[str, str]:
 
 app.include_router(auth.router)
 app.include_router(kitaplar.router)
+app.include_router(nushalar.router)
 app.include_router(oduncler.router)
 app.include_router(rezervasyonlar.router)
+app.include_router(kullanicilar.router)

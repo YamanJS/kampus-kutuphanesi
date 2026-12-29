@@ -7,16 +7,22 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
-def sqlite_yazma_kilidi_uygula(engine_nesnesi: Engine) -> None:
-    """SQLite transaction'larını BEGIN IMMEDIATE ile başlatır.
+def tr_kucuk(metin: str | None) -> str:
+    """Türkçe karakter duyarlı (`İ`->`i`, `I`->`ı`) küçük harfe çevirme."""
+    if metin is None:
+        return ""
+    return metin.replace("İ", "i").replace("I", "ı").lower()
 
-    Eşzamanlı ödünç/rezervasyon işlemlerinde yazma kilidini transaction
-    başında alarak yarış koşullarını önler.
+
+def sqlite_yazma_kilidi_uygula(engine_nesnesi: Engine) -> None:
+    """SQLite transaction'larını BEGIN IMMEDIATE ile başlatır ve Türkçe
+    küçük harf fonksiyonunu (`tr_kucuk`) bağlantıya kaydeder.
     """
 
     @event.listens_for(engine_nesnesi, "connect")
     def _sqlite_ayarlari(dbapi_baglanti, _kayit):
         dbapi_baglanti.isolation_level = None
+        dbapi_baglanti.create_function("tr_kucuk", 1, tr_kucuk)
         imlec = dbapi_baglanti.cursor()
         imlec.execute("PRAGMA foreign_keys=ON")
         imlec.close()
