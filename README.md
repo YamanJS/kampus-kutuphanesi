@@ -70,7 +70,7 @@ npm run dev
 ## Testler ve Derleme Doğrulaması
 
 ```powershell
-# Arka uç testleri (24 pytest testi: temel akış, rezervasyon kuyruğu, nüsha/üye yönetimi, yetki, E3 güvenlik, E4 Türkçe arama)
+# Arka uç testleri (26 pytest testi: temel akış, rezervasyon kuyruğu, nüsha/üye yönetimi, yetki, E3 güvenlik, E4 Türkçe arama, E5 süre uzatma)
 cd sunucu
 .\.venv\Scripts\pytest.exe -v
 
@@ -101,6 +101,7 @@ npm run build
 | `GET` | `/oduncler?gecikmis=true` | Kütüphaneci | Tüm veya gecikmiş ödünçler |
 | `POST` | `/oduncler` | Kütüphaneci | 14 günlük ödünç ver (kısmi UNIQUE + max 3 limit + rezervasyon önceliği, `409`) |
 | `POST` | `/oduncler/{odunc_id}/iade` | Kütüphaneci | İade al; kayıt korunur, nüsha `rafta`'ya döner, sıradaki rezervasyon `hazir` olur |
+| `POST` | `/oduncler/{odunc_id}/uzat` | Sahibi / Kütüphaneci | Rezervasyonu olmayan aktif ödüncü bir kez 7 gün uzatır (E5, `200` / `403` / `409`) |
 | `GET` | `/rezervasyonlar` | Kütüphaneci | Tüm veya aktif (`?aktif=true`) rezervasyon kuyruğu |
 | `GET` | `/rezervasyonlar/benim` | Giriş gerekli | Kendi rezervasyonları |
 | `POST` | `/rezervasyonlar` | Giriş gerekli | Rafta nüsha yoksa rezerve et (`409` çakışma) |
@@ -119,6 +120,10 @@ npm run build
   - `GET /kitaplar?q=<terim>` ile başlık ve yazarda SQL `LIKE` (`.contains(..., autoescape=True)`) araması, kategori filtresi ve sayfalamayla birlikte çalışır.
   - Ön yüzde URL (`useSearchParams`) ile senkronizedir.
   - Doğrulama: `pytest tests/test_kutuphane.py -k arama` veya `/` sayfasındaki arama kutusu.
+- **E5 — Süre Uzatma:**
+  - `POST /oduncler/{odunc_id}/uzat` ile rezervasyonu bulunmayan, gecikmemiş aktif bir ödünç yalnızca bir kez 7 gün uzatılabilir (`uzatildi=True`).
+  - Hem üye (`Hesabım` → `Ödünçlerim`) hem kütüphaneci (`Kütüphaneci Paneli` → `Ödünç & İade`) tarafından kullanılabilir; başka üyenin ödüncünü uzatma `403`, ikinci uzatma veya rezervasyonlu kitapta uzatma `409` döner.
+  - Doğrulama: `pytest tests/test_kutuphane.py -k uzat`
 
 ## Bilinen Eksikler
 

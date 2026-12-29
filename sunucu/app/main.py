@@ -17,7 +17,7 @@ from app.rotalar import (
     oduncler,
     rezervasyonlar,
 )
-from app.veritabani import Base, engine
+from app.veritabani import Base, eksik_sutunlari_tamamla, engine
 
 app = FastAPI(
     title="Kampüs Kütüphanesi Ödünç ve Rezervasyon Sistemi API",
@@ -25,6 +25,7 @@ app = FastAPI(
 )
 
 Base.metadata.create_all(engine)
+eksik_sutunlari_tamamla(engine)
 
 # Middleware sırası (Starlette'te son eklenen EN DIŞTADIR):
 # 1. CORSMiddleware (en içte)

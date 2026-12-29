@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { ApiHatasi } from '../api/istemci';
-import { benimOdunclerimGetir } from '../api/oduncler';
+import { benimOdunclerimGetir, oduncUzat } from '../api/oduncler';
 import {
   benimRezervasyonlarimGetir,
   rezervasyonIptal,
@@ -63,6 +63,23 @@ export function HesabimSayfasi() {
     }
   }
 
+  async function sureUzat(oduncId: number) {
+    if (!token) return;
+    setMesaj(null);
+    setHata(null);
+    try {
+      const guncel = await oduncUzat(oduncId, token);
+      setMesaj(
+        `Ödünç süresi 7 gün uzatıldı (Yeni son iade tarihi: ${tarihBicimle(guncel.sonIadeTarihi)}).`,
+      );
+      setYenile((y) => y + 1);
+    } catch (e) {
+      setHata(
+        e instanceof ApiHatasi ? e.message : 'Süre uzatma işlemi başarısız.',
+      );
+    }
+  }
+
   const hazirRezervasyonlar =
     rezDurumu.asama === 'basarili'
       ? rezDurumu.veri.filter((r) => r.durum === 'hazir')
@@ -116,6 +133,7 @@ export function HesabimSayfasi() {
                     <th>Son İade</th>
                     <th>İade Tarihi</th>
                     <th>Durum</th>
+                    <th>İşlem</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -139,7 +157,17 @@ export function HesabimSayfasi() {
                           <code>{odunc.barkod ?? odunc.nushaId}</code>
                         </td>
                         <td>{tarihBicimle(odunc.alisTarihi)}</td>
-                        <td>{tarihBicimle(odunc.sonIadeTarihi)}</td>
+                        <td>
+                          {tarihBicimle(odunc.sonIadeTarihi)}
+                          {odunc.uzatildi && (
+                            <>
+                              {' '}
+                              <span className="rozet kategori-rozeti">
+                                +7g uzatıldı
+                              </span>
+                            </>
+                          )}
+                        </td>
                         <td>{tarihBicimle(odunc.iadeTarihi)}</td>
                         <td>
                           {gecikti ? (
@@ -148,6 +176,23 @@ export function HesabimSayfasi() {
                             <span className="rozet turuncu">Aktif</span>
                           ) : (
                             <span className="rozet yesil">İade edildi</span>
+                          )}
+                        </td>
+                        <td>
+                          {odunc.durum !== 'aktif' ? (
+                            '—'
+                          ) : odunc.uzatildi ? (
+                            <span className="soluk">Uzatma kullanıldı</span>
+                          ) : gecikti ? (
+                            <span className="soluk">Süresi geçti</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="dugme ikincil kucuk"
+                              onClick={() => sureUzat(odunc.id)}
+                            >
+                              +7 Gün Uzat
+                            </button>
                           )}
                         </td>
                       </tr>

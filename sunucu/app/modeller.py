@@ -111,6 +111,7 @@ class OduncCikti(KamelModel):
     son_iade_tarihi: str
     iade_tarihi: str | None = None
     durum: OduncDurumu
+    uzatildi: bool = False
     # Arayüz kolaylığı için ek okuma alanları
     barkod: str | None = None
     kitap_id: int | None = None

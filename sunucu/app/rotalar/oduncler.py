@@ -48,3 +48,13 @@ def iade_al(
 ) -> OduncCikti:
     """Aktif ödüncü iade alır; kayıt silinmez, nüsha `rafta` durumuna döner."""
     return servis.iade_al(odunc_id)
+
+
+@router.post("/{odunc_id}/uzat", response_model=OduncCikti)
+def odunc_uzat(
+    odunc_id: int,
+    kullanici: KullaniciDB = Depends(mevcut_kullanici),
+    servis: KutuphaneServisi = Depends(get_servis),
+) -> OduncCikti:
+    """E5: Rezervasyonu olmayan aktif bir ödüncü bir kez 7 gün uzatır."""
+    return servis.odunc_uzat(odunc_id, kullanici)

@@ -15,7 +15,7 @@ import {
   nushaSil,
   sonrakiBarkodGetir,
 } from '../api/nushalar';
-import { iadeAl, oduncleriGetir, oduncVer } from '../api/oduncler';
+import { iadeAl, oduncleriGetir, oduncUzat, oduncVer } from '../api/oduncler';
 import { tumRezervasyonlariGetir } from '../api/rezervasyonlar';
 import { useOturum } from '../context/OturumContext';
 import { useYukle } from '../hooks/useYukle';
@@ -183,6 +183,20 @@ export function KutuphaneciPaneli() {
       setYenile((y) => y + 1);
     } catch (err) {
       setHata(err instanceof ApiHatasi ? err.message : 'İade alınamadı.');
+    }
+  }
+
+  async function sureUzat(oduncId: number) {
+    if (!token) return;
+    bildirimTemizle();
+    try {
+      const guncel = await oduncUzat(oduncId, token);
+      setMesaj(
+        `Ödünç #${oduncId} süresi 7 gün uzatıldı (Yeni son iade: ${tarihBicimle(guncel.sonIadeTarihi)}).`,
+      );
+      setYenile((y) => y + 1);
+    } catch (err) {
+      setHata(err instanceof ApiHatasi ? err.message : 'Süre uzatılamadı.');
     }
   }
 
@@ -567,7 +581,17 @@ export function KutuphaneciPaneli() {
                               </span>
                             </td>
                             <td>{tarihBicimle(odunc.alisTarihi)}</td>
-                            <td>{tarihBicimle(odunc.sonIadeTarihi)}</td>
+                            <td>
+                              {tarihBicimle(odunc.sonIadeTarihi)}
+                              {odunc.uzatildi && (
+                                <>
+                                  {' '}
+                                  <span className="rozet kategori-rozeti">
+                                    +7g
+                                  </span>
+                                </>
+                              )}
+                            </td>
                             <td>
                               {gecikti ? (
                                 <span className="rozet kirmizi">Gecikmiş</span>
@@ -579,13 +603,24 @@ export function KutuphaneciPaneli() {
                             </td>
                             <td>
                               {odunc.durum === 'aktif' && (
-                                <button
-                                  type="button"
-                                  className="dugme kucuk"
-                                  onClick={() => iadeYap(odunc.id)}
-                                >
-                                  İade Al
-                                </button>
+                                <div className="dugme-grubu">
+                                  {!odunc.uzatildi && !gecikti && (
+                                    <button
+                                      type="button"
+                                      className="dugme ikincil kucuk"
+                                      onClick={() => sureUzat(odunc.id)}
+                                    >
+                                      +7 Gün Uzat
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="dugme kucuk"
+                                    onClick={() => iadeYap(odunc.id)}
+                                  >
+                                    İade Al
+                                  </button>
+                                </div>
                               )}
                             </td>
                           </tr>

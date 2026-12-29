@@ -64,6 +64,7 @@ export interface Odunc {
   sonIadeTarihi: string;
   iadeTarihi: string | null;
   durum: OduncDurumu;
+  uzatildi: boolean;
   barkod: string | null;
   kitapId: number | null;
   kitapBaslik: string | null;

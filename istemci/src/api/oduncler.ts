@@ -36,3 +36,11 @@ export async function iadeAl(oduncId: number, token: string): Promise<Odunc> {
     { token },
   );
 }
+
+export async function oduncUzat(oduncId: number, token: string): Promise<Odunc> {
+  return apiPost<Record<string, never>, Odunc>(
+    `/oduncler/${oduncId}/uzat`,
+    {},
+    { token },
+  );
+}

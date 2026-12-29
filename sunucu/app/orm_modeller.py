@@ -69,6 +69,7 @@ class OduncDB(Base):
     son_iade_tarihi: Mapped[str]
     iade_tarihi: Mapped[str | None] = mapped_column(default=None)
     durum: Mapped[str] = mapped_column(default="aktif")  # aktif | iade_edildi
+    uzatildi: Mapped[bool] = mapped_column(default=False)
 
     nusha: Mapped["NushaDB"] = relationship(back_populates="oduncler")
     kullanici: Mapped["KullaniciDB"] = relationship(back_populates="oduncler")

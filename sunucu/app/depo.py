@@ -35,6 +35,7 @@ from app.veritabani import tr_kucuk
 
 AKTIF_ODUNC_LIMITI = 3
 ODUNC_SURESI_GUN = 14
+UZATMA_SURESI_GUN = 7
 AKTIF_REZ_DURUMLARI = ("bekliyor", "hazir")
 
 
@@ -92,6 +93,7 @@ def _odunc_cikti(odunc: OduncDB) -> OduncCikti:
         son_iade_tarihi=odunc.son_iade_tarihi,
         iade_tarihi=odunc.iade_tarihi,
         durum=odunc.durum,  # type: ignore[arg-type]
+        uzatildi=bool(odunc.uzatildi),
         barkod=odunc.nusha.barkod if odunc.nusha else None,
         kitap_id=odunc.nusha.kitap_id if odunc.nusha else None,
         kitap_baslik=(
@@ -637,6 +639,66 @@ class KutuphaneServisi:
             self.db.flush()
             self._rezervasyon_sirasini_guncelle(odunc.nusha.kitap_id)
 
+        self.db.commit()
+        return _odunc_cikti(self._odunc_yukle(odunc.id))
+
+    def odunc_uzat(
+        self, odunc_id: int, istek_yapan: KullaniciDB
+    ) -> OduncCikti:
+        """E5: Rezervasyonu olmayan aktif bir ödüncü bir kez 7 gün uzatır."""
+        odunc = self._odunc_yukle(odunc_id)
+
+        if (
+            istek_yapan.rol != "kutuphaneci"
+            and odunc.kullanici_id != istek_yapan.id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Yalnızca kendi ödüncünüzün süresini uzatabilirsiniz",
+            )
+
+        if odunc.durum != "aktif":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="İade edilmiş ödüncün süresi uzatılamaz",
+            )
+
+        if odunc.uzatildi:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Bu ödünç daha önce uzatılmış; yalnızca bir kez uzatılabilir",
+            )
+
+        simdi = datetime.now().isoformat()
+        if odunc.son_iade_tarihi < simdi:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="İade süresi geçmiş (gecikmiş) ödünç uzatılamaz",
+            )
+
+        if odunc.nusha is not None:
+            aktif_rez_sayisi = int(
+                self.db.scalar(
+                    select(func.count())
+                    .select_from(RezervasyonDB)
+                    .where(
+                        RezervasyonDB.kitap_id == odunc.nusha.kitap_id,
+                        RezervasyonDB.durum.in_(AKTIF_REZ_DURUMLARI),
+                    )
+                )
+                or 0
+            )
+            if aktif_rez_sayisi > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Bu kitap için bekleyen rezervasyon bulunduğundan süre uzatılamaz",
+                )
+
+        mevcut_son_iade = datetime.fromisoformat(odunc.son_iade_tarihi)
+        odunc.son_iade_tarihi = (
+            mevcut_son_iade + timedelta(days=UZATMA_SURESI_GUN)
+        ).isoformat()
+        odunc.uzatildi = True
         self.db.commit()
         return _odunc_cikti(self._odunc_yukle(odunc.id))
 

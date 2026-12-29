@@ -458,3 +458,59 @@ def test_aktif_oduncu_olan_kitap_silinemez_409(
         ).status_code
         == 409
     )
+
+
+def test_odunc_uzatma_kurallari_e5(
+    client, kutuphaneci_header, uye1_header, uye2_header, kullanicilar
+):
+    kitap = _kitap_olustur(client, kutuphaneci_header)
+    nusha = _nusha_ekle(client, kutuphaneci_header, kitap["id"], "KTU-UZAT-1")
+    odunc = client.post(
+        "/oduncler",
+        json={"nushaId": nusha["id"], "kullaniciId": kullanicilar[1].id},
+        headers=kutuphaneci_header,
+    ).json()
+    eski_son_iade = datetime.fromisoformat(odunc["sonIadeTarihi"])
+
+    # Başka bir üye başkasının ödüncünü uzatamaz (403)
+    assert (
+        client.post(
+            f"/oduncler/{odunc['id']}/uzat", headers=uye2_header
+        ).status_code
+        == 403
+    )
+
+    # Rezervasyon yokken sahibi bir kez 7 gün uzatabilir (200)
+    uzat = client.post(f"/oduncler/{odunc['id']}/uzat", headers=uye1_header)
+    assert uzat.status_code == 200
+    assert uzat.json()["uzatildi"] is True
+    yeni_son_iade = datetime.fromisoformat(uzat.json()["sonIadeTarihi"])
+    assert (yeni_son_iade - eski_son_iade).days == 7
+
+    # İkinci kez uzatma denemesi 409 döner
+    ikinci = client.post(f"/oduncler/{odunc['id']}/uzat", headers=uye1_header)
+    assert ikinci.status_code == 409
+
+
+def test_rezervasyonlu_kitapta_odunc_uzatilamaz_409(
+    client, kutuphaneci_header, uye1_header, uye2_header, kullanicilar
+):
+    kitap = _kitap_olustur(client, kutuphaneci_header)
+    nusha = _nusha_ekle(client, kutuphaneci_header, kitap["id"], "KTU-UZAT-2")
+    odunc = client.post(
+        "/oduncler",
+        json={"nushaId": nusha["id"], "kullaniciId": kullanicilar[1].id},
+        headers=kutuphaneci_header,
+    ).json()
+
+    # uye2 kitabı rezerve eder
+    rez = client.post(
+        "/rezervasyonlar",
+        json={"kitapId": kitap["id"]},
+        headers=uye2_header,
+    )
+    assert rez.status_code == 201
+
+    # Rezervasyon varken süre uzatma 409 döner
+    uzat = client.post(f"/oduncler/{odunc['id']}/uzat", headers=uye1_header)
+    assert uzat.status_code == 409
