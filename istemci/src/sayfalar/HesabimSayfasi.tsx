@@ -8,7 +8,14 @@ import {
 } from '../api/rezervasyonlar';
 import { useOturum } from '../context/OturumContext';
 import { useYukle } from '../hooks/useYukle';
-import type { Odunc } from '../tipler';
+import type { Odunc, Rezervasyon, RezervasyonDurumu } from '../tipler';
+
+const REZ_DURUM_ETIKETLERI: Record<RezervasyonDurumu, string> = {
+  bekliyor: 'Sırada Bekliyor',
+  hazir: 'Teslime Hazır!',
+  tamamlandi: 'Ödünç Alındı',
+  iptal: 'İptal Edildi',
+};
 
 function gecikmisMi(odunc: Odunc): boolean {
   return (
@@ -19,6 +26,13 @@ function gecikmisMi(odunc: Odunc): boolean {
 function tarihBicimle(iso: string | null): string {
   if (!iso) return '—';
   return new Date(iso).toLocaleDateString('tr-TR');
+}
+
+function rezEtiketi(rez: Rezervasyon): string {
+  if (rez.durum === 'bekliyor' && rez.sira) {
+    return `Sırada Bekliyor (#${rez.sira})`;
+  }
+  return REZ_DURUM_ETIKETLERI[rez.durum];
 }
 
 export function HesabimSayfasi() {
@@ -49,6 +63,11 @@ export function HesabimSayfasi() {
     }
   }
 
+  const hazirRezervasyonlar =
+    rezDurumu.asama === 'basarili'
+      ? rezDurumu.veri.filter((r) => r.durum === 'hazir')
+      : [];
+
   return (
     <section>
       <div className="sayfa-baslik">
@@ -60,6 +79,17 @@ export function HesabimSayfasi() {
           </p>
         </div>
       </div>
+
+      {hazirRezervasyonlar.length > 0 && (
+        <div className="basari-kutusu">
+          <strong>Teslime Hazır Rezervasyonunuz Var:</strong>{' '}
+          {hazirRezervasyonlar
+            .map((r) => r.kitapBaslik ?? `Kitap #${r.kitapId}`)
+            .join(', ')}{' '}
+          şu anda sizin için rafta ayrılmış durumda; kütüphaneden ödünç
+          alabilirsiniz.
+        </div>
+      )}
 
       {mesaj && <p className="basari-kutusu">{mesaj}</p>}
       {hata && <p className="hata-kutusu">{hata}</p>}
@@ -154,7 +184,12 @@ export function HesabimSayfasi() {
                 </thead>
                 <tbody>
                   {rezDurumu.veri.map((rez) => (
-                    <tr key={rez.id}>
+                    <tr
+                      key={rez.id}
+                      className={
+                        rez.durum === 'hazir' ? 'satir-hazir' : undefined
+                      }
+                    >
                       <td>
                         <Link to={`/kitaplar/${rez.kitapId}`}>
                           {rez.kitapBaslik ?? `Kitap #${rez.kitapId}`}
@@ -169,10 +204,12 @@ export function HesabimSayfasi() {
                               ? 'yesil'
                               : rez.durum === 'bekliyor'
                                 ? 'turuncu'
-                                : 'gri'
+                                : rez.durum === 'tamamlandi'
+                                  ? 'kategori-rozeti'
+                                  : 'gri'
                           }`}
                         >
-                          {rez.durum}
+                          {rezEtiketi(rez)}
                         </span>
                       </td>
                       <td>

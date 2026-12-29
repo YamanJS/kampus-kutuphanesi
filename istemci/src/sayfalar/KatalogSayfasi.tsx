@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { kategorileriGetir, kitaplariGetir } from '../api/kitaplar';
 import { KitapKarti } from '../bilesenler/KitapKarti';
@@ -13,6 +13,10 @@ export function KatalogSayfasi() {
   const sayfa = Math.max(1, Number(parametreler.get('sayfa') ?? '1') || 1);
 
   const [aramaGirdisi, setAramaGirdisi] = useState(q);
+
+  useEffect(() => {
+    setAramaGirdisi(q);
+  }, [q]);
 
   const kategorilerDurumu = useYukle((signal) => kategorileriGetir(signal), []);
   const kitaplarDurumu = useYukle(

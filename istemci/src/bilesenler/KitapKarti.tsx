@@ -6,21 +6,32 @@ interface KitapKartiProps {
 }
 
 export function KitapKarti({ kitap }: KitapKartiProps) {
-  const musait = kitap.raftaSayisi > 0;
+  let rozetSinifi = 'kirmizi';
+  let rozetMetni = 'Rafta yok';
+
+  if (kitap.toplamNusha === 0) {
+    rozetSinifi = 'gri';
+    rozetMetni = 'Nüsha yok';
+  } else if (kitap.serbestRaftaSayisi > 0) {
+    rozetSinifi = 'yesil';
+    rozetMetni = `${kitap.serbestRaftaSayisi} rafta`;
+  } else if (kitap.raftaSayisi > 0) {
+    rozetSinifi = 'turuncu';
+    rozetMetni = 'Rezerveli';
+  }
+
   return (
     <article className="kart kitap-karti">
       <div className="kitap-karti-ust">
         <span className="rozet kategori-rozeti">{kitap.kategori}</span>
-        <span className={`rozet ${musait ? 'yesil' : 'kirmizi'}`}>
-          {musait ? `${kitap.raftaSayisi} rafta` : 'Rafta yok'}
-        </span>
+        <span className={`rozet ${rozetSinifi}`}>{rozetMetni}</span>
       </div>
       <h3 className="kitap-baslik">
         <Link to={`/kitaplar/${kitap.id}`}>{kitap.baslik}</Link>
       </h3>
       <p className="kitap-yazar">{kitap.yazar}</p>
       <div className="kitap-meta">
-        <span>{kitap.yayinYili}</span>
+        <span>#{kitap.id} · {kitap.yayinYili}</span>
         <span>ISBN: {kitap.isbn}</span>
       </div>
       <Link to={`/kitaplar/${kitap.id}`} className="dugme ikincil tam-genislik">

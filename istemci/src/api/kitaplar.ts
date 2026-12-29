@@ -3,7 +3,7 @@ import type {
   KitapDetay,
   KitapGirdi,
   Nusha,
-  NushaDurumu,
+  NushaDuzenleDurumu,
   SayfaliSonuc,
 } from '../tipler';
 import { apiDelete, apiGet, apiGetBaslikla, apiPost, apiPut } from './istemci';
@@ -67,9 +67,9 @@ export async function nushaEkle(
   kitapId: number,
   barkod: string,
   token: string,
-  durum: NushaDurumu = 'rafta',
+  durum: NushaDuzenleDurumu = 'rafta',
 ): Promise<Nusha> {
-  return apiPost<{ barkod: string; durum: NushaDurumu }, Nusha>(
+  return apiPost<{ barkod: string; durum: NushaDuzenleDurumu }, Nusha>(
     `/kitaplar/${kitapId}/nushalar`,
     { barkod, durum },
     { token },

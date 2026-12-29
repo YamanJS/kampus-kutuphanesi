@@ -70,7 +70,7 @@ npm run dev
 ## Testler ve Derleme Doğrulaması
 
 ```powershell
-# Arka uç testleri (19 pytest testi: temel akış, yetki, E3 güvenlik, E4 arama)
+# Arka uç testleri (24 pytest testi: temel akış, rezervasyon kuyruğu, nüsha/üye yönetimi, yetki, E3 güvenlik, E4 Türkçe arama)
 cd sunucu
 .\.venv\Scripts\pytest.exe -v
 
@@ -92,10 +92,16 @@ npm run build
 | `GET` | `/kitaplar/{kitap_id}` | Herkes | Kitap detayı ve nüsha durumları |
 | `POST` / `PUT` / `DELETE` | `/kitaplar`, `/kitaplar/{kitap_id}` | Kütüphaneci | Katalog yönetimi (aktif ödünç varsa silme `409`) |
 | `POST` | `/kitaplar/{kitap_id}/nushalar` | Kütüphaneci | Nüsha ekle (`201`) |
+| `GET` | `/nushalar` | Kütüphaneci | Nüshaları (`?kitapId=`, `?durum=`) listeler |
+| `GET` | `/nushalar/sonraki-barkod` | Kütüphaneci | Çakışmayan bir sonraki barkodu önerir |
+| `PATCH` | `/nushalar/{nusha_id}` | Kütüphaneci | Nüsha durumu (`rafta` / `kayip`) veya barkod güncelleme |
+| `DELETE` | `/nushalar/{nusha_id}` | Kütüphaneci | Ödünç geçmişi olmayan nüshayı siler (`204` / `409`) |
+| `GET` | `/kullanicilar` | Kütüphaneci | Kayıtlı üyeleri ödünç ve rezervasyon özetleriyle listeler (`?rol=`, `?q=`) |
 | `GET` | `/oduncler/benim` | Üye / Kütüphaneci | Kendi ödünç geçmişi |
 | `GET` | `/oduncler?gecikmis=true` | Kütüphaneci | Tüm veya gecikmiş ödünçler |
-| `POST` | `/oduncler` | Kütüphaneci | 14 günlük ödünç ver (kısmi UNIQUE + max 3 limit, `409`) |
-| `POST` | `/oduncler/{odunc_id}/iade` | Kütüphaneci | İade al; kayıt korunur, nüsha `rafta`'ya döner |
+| `POST` | `/oduncler` | Kütüphaneci | 14 günlük ödünç ver (kısmi UNIQUE + max 3 limit + rezervasyon önceliği, `409`) |
+| `POST` | `/oduncler/{odunc_id}/iade` | Kütüphaneci | İade al; kayıt korunur, nüsha `rafta`'ya döner, sıradaki rezervasyon `hazir` olur |
+| `GET` | `/rezervasyonlar` | Kütüphaneci | Tüm veya aktif (`?aktif=true`) rezervasyon kuyruğu |
 | `GET` | `/rezervasyonlar/benim` | Giriş gerekli | Kendi rezervasyonları |
 | `POST` | `/rezervasyonlar` | Giriş gerekli | Rafta nüsha yoksa rezerve et (`409` çakışma) |
 | `DELETE` | `/rezervasyonlar/{rez_id}` | Sahibi | Rezervasyon iptali (`204`; başkasınınki `403`) |

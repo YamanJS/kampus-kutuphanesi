@@ -24,7 +24,11 @@ export function hataMesajiCikar(detail: unknown, status?: number): string {
     if (Array.isArray(ic) && ic.length > 0) {
       const ilk = ic[0];
       if (ilk && typeof ilk === 'object' && 'msg' in ilk && typeof ilk.msg === 'string') {
-        return ilk.msg;
+        const alan =
+          'loc' in ilk && Array.isArray(ilk.loc) && ilk.loc.length > 0
+            ? String(ilk.loc[ilk.loc.length - 1])
+            : '';
+        return alan ? `Geçersiz alan (${alan}): ${ilk.msg}` : ilk.msg;
       }
     }
   }
@@ -102,6 +106,20 @@ export async function apiPut<TIn, TOut>(
 ): Promise<TOut> {
   const response = await fetch(`${TABAN_URL}${yol}`, {
     method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...yetkiBasligi(token) },
+    body: JSON.stringify(govde),
+    signal,
+  });
+  return cevabiIsle<TOut>(response);
+}
+
+export async function apiPatch<TIn, TOut>(
+  yol: string,
+  govde: TIn,
+  { signal, token }: IstekSecenekleri = {},
+): Promise<TOut> {
+  const response = await fetch(`${TABAN_URL}${yol}`, {
+    method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...yetkiBasligi(token) },
     body: JSON.stringify(govde),
     signal,
